@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -84,10 +85,16 @@ func clearSignIn(d desktop) error {
 
 const keepBackups = 10
 
-// backup copies config.json and the cookie store before a switch touches them.
+// snapshotFiles are the files backup saves and restoreBackup puts back.
+func snapshotFiles(d desktop) []string {
+	return append([]string{d.configPath(), d.journalPath()}, d.cookieFiles()...)
+}
+
+// backup copies config.json, its journal and the cookie store before a
+// switch touches them.
 func backup(d desktop, root string) (string, error) {
 	dir := filepath.Join(root, time.Now().Format("20060102-150405"))
-	files := append([]string{d.configPath()}, d.cookieFiles()...)
+	files := snapshotFiles(d)
 	for _, f := range files {
 		if err := copyFile(f, filepath.Join(dir, filepath.Base(f))); err != nil {
 			return "", err
@@ -97,13 +104,17 @@ func backup(d desktop, root string) (string, error) {
 	return dir, nil
 }
 
-// restoreBackup undoes a switch that failed halfway.
+// restoreBackup undoes a switch that failed halfway. It tries every file,
+// also after one failed, so as much as possible is back as it was.
 func restoreBackup(d desktop, dir string) error {
-	files := append([]string{d.configPath()}, d.cookieFiles()...)
-	for _, f := range files {
+	var failed []string
+	for _, f := range snapshotFiles(d) {
 		if err := copyFile(filepath.Join(dir, filepath.Base(f)), f); err != nil {
-			return err
+			failed = append(failed, err.Error())
 		}
+	}
+	if len(failed) > 0 {
+		return errors.New(strings.Join(failed, "; "))
 	}
 	return nil
 }

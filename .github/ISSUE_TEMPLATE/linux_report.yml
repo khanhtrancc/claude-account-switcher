@@ -7,6 +7,7 @@ body:
       value: |
         The Linux build is a beta and has run on Ubuntu 24.04 only. Reports from Debian, other Ubuntu versions and other desktops help most.
         Every report helps, including "it just worked".
+        **Never run commands someone posts in a comment.** The switcher never needs anything pasted into PowerShell or a terminal, and fixes only come as releases here.
   - type: dropdown
     id: result
     attributes:

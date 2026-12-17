@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"log"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,8 +14,8 @@ import (
 	"time"
 )
 
-// logRotationLimit mirrors the condition in setupLog (main.go:79): an
-// existing log is started over once it grows past 1 << 20 bytes.
+// logRotationLimit mirrors the condition in startLogOver: an existing log is
+// started over once it grows past 1 << 20 bytes.
 const logRotationLimit = 1 << 20
 
 func preserveLogger(t *testing.T) {
@@ -66,7 +67,9 @@ func TestSetupLogKeepsCrashes(t *testing.T) {
 	}
 }
 
-func TestSetupLogStartsOverAfterLimit(t *testing.T) {
+// The tray starts a long log over once it holds the lock, and the log it
+// already opened goes on at the start of the emptied file.
+func TestStartLogOverAfterLimit(t *testing.T) {
 	preserveLogger(t)
 
 	path := filepath.Join(t.TempDir(), "switcher.log")
@@ -79,6 +82,7 @@ func TestSetupLogStartsOverAfterLimit(t *testing.T) {
 	}
 
 	setupTestLog(t, path)
+	startLogOver(path)
 	log.Print("entry after rotation")
 
 	got, err := os.ReadFile(path)
@@ -90,6 +94,105 @@ func TestSetupLogStartsOverAfterLimit(t *testing.T) {
 	}
 	if !strings.Contains(string(got), "entry after rotation") {
 		t.Errorf("log does not contain the entry written after rotation: %q", got)
+	}
+}
+
+// Every run opens the log before it knows whether a tray is running: -status,
+// which also prints it, -json, and a second tray start that will find the
+// first one holding the lock. None of them may start a long log over, or it
+// would wipe the running tray's lines. Each runs as a child process, the way
+// it would for real.
+func TestSetupLogKeepsLongLog(t *testing.T) {
+	if path := os.Getenv("SWITCHER_LONG_LOG"); path != "" {
+		setupLog(path, os.Getenv("SWITCHER_LOG_CONSOLE") == "yes")
+		log.Print("entry from a run without the lock")
+		os.Exit(0)
+	}
+
+	for _, console := range []string{"yes", "no"} {
+		path := filepath.Join(t.TempDir(), "switcher.log")
+		old := bytes.Repeat([]byte("tray log line\n"), logRotationLimit/len("tray log line\n")+1)
+		if err := os.WriteFile(path, old, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(os.Args[0], "-test.run=^TestSetupLogKeepsLongLog$")
+		cmd.Env = append(os.Environ(), "SWITCHER_LONG_LOG="+path, "SWITCHER_LOG_CONSOLE="+console)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("child process: %v\n%s", err, out)
+		}
+
+		got, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.HasPrefix(got, old) {
+			t.Errorf("console %s: the log was started over (size %d)", console, len(got))
+		}
+		if !strings.Contains(string(got), "entry from a run without the lock") {
+			t.Errorf("console %s: the run's entry is missing from the log", console)
+		}
+	}
+}
+
+// longLog writes a log past the size at which it is started over.
+func longLog(t *testing.T, path string) {
+	t.Helper()
+	write(t, path, strings.Repeat("x", logRotationLimit+1))
+}
+
+func logSize(t *testing.T, path string) int64 {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return info.Size()
+}
+
+// The tray starts a long log over only once it holds the lock. A second
+// start that finds a tray running leaves that tray's log alone.
+func TestTrayStartsLogOverOnlyWithLock(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "switcher.log")
+	longLog(t, path)
+
+	tray := listenOn(t, "127.0.0.1:0")
+	defer tray.Close()
+	go serveInstance(tray, func() {}) // a running tray of this version stays
+	if _, ok := lockTray("tcp", tray.Addr().String(), path); ok {
+		t.Fatal("took the lock from a running tray")
+	}
+	if logSize(t, path) <= logRotationLimit {
+		t.Fatal("a second start emptied the running tray's log")
+	}
+
+	lock, ok := lockTray("tcp", freeAddr(t), path)
+	if !ok {
+		t.Fatal("did not take a free lock")
+	}
+	lock.Close()
+	if logSize(t, path) != 0 {
+		t.Fatal("the tray holding the lock did not start the long log over")
+	}
+}
+
+// -status starts a long log over when it finds no tray, which would
+// otherwise never happen while only -status runs. With a tray running, the
+// log is the tray's.
+func TestStatusStartsLogOverWithoutTray(t *testing.T) {
+	tray := listenOn(t, "127.0.0.1:0")
+	defer tray.Close()
+	s := newSwitcher(t.TempDir())
+	longLog(t, logFile(s.dir))
+	startStatus(s, "tcp", tray.Addr().String())
+	if logSize(t, logFile(s.dir)) <= logRotationLimit {
+		t.Fatal("-status emptied the running tray's log")
+	}
+
+	s = newSwitcher(t.TempDir())
+	longLog(t, logFile(s.dir))
+	startStatus(s, "tcp", freeAddr(t))
+	if logSize(t, logFile(s.dir)) != 0 {
+		t.Fatal("-status without a tray did not start the long log over")
 	}
 }
 
@@ -264,6 +367,132 @@ func TestStatusJSONLeavesOutUnsetResetTimes(t *testing.T) {
 	}
 }
 
+// listenOn holds the single-instance lock at addr, as a running tray does.
+func listenOn(t *testing.T, addr string) net.Listener {
+	t.Helper()
+	l, err := net.Listen("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return l
+}
+
+// freeAddr is a loopback address that nothing holds.
+func freeAddr(t *testing.T) string {
+	l := listenOn(t, "127.0.0.1:0")
+	defer l.Close()
+	return l.Addr().String()
+}
+
+const (
+	// statusRead is state.json as a -status run reads it at its start.
+	statusRead = `{"accounts":[{"uuid":"a","usage":{"session":5,"weekly":10,"checkedAt":"2026-12-01T10:00:00Z"}}],"threshold":96}`
+	// traySaved is state.json after a tray turned Auto-switch on and added
+	// an account while -status was fetching usage.
+	traySaved = `{"accounts":[{"uuid":"a","usage":{"session":5,"weekly":10,"checkedAt":"2026-12-01T10:00:00Z"}},{"uuid":"b"}],"autoSwitch":true,"threshold":96}`
+)
+
+// statusRun is a -status run in a temp folder with the lock at addr. It read
+// statusRead at its start and then fetched newer usage for account a.
+func statusRun(t *testing.T, addr string) *switcher {
+	t.Helper()
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "state.json"), statusRead)
+	s := newSwitcher(dir)
+	startStatus(s, "tcp", addr)
+	s.account("a").Usage = &Usage{Session: 20, Weekly: 40, CheckedAt: time.Date(2026, 12, 1, 10, 5, 0, 0, time.UTC)}
+	return s
+}
+
+// saveStatus saves state.json as check does at its end and returns the file.
+func saveStatus(t *testing.T, s *switcher) string {
+	t.Helper()
+	s.mu.Lock()
+	s.saveState()
+	s.mu.Unlock()
+	return read(t, s.statePath())
+}
+
+func parseState(t *testing.T, data string) State {
+	t.Helper()
+	var st State
+	if err := json.Unmarshal([]byte(data), &st); err != nil {
+		t.Fatal(err)
+	}
+	return st
+}
+
+// -status may run while the tray is running, and the tray owns state.json
+// then. Without a tray, -status adds the usage it fetched.
+func TestStatusSavesStateOnlyWithoutTray(t *testing.T) {
+	// A tray holds the lock when -status starts: -status leaves the file
+	// alone, even after the tray quit, which may have saved it last.
+	tray := listenOn(t, "127.0.0.1:0")
+	s := statusRun(t, tray.Addr().String())
+	write(t, s.statePath(), traySaved)
+	if got := saveStatus(t, s); got != traySaved {
+		t.Fatalf("-status saved state.json while the tray ran:\n%s", got)
+	}
+	tray.Close()
+	if got := saveStatus(t, s); got != traySaved {
+		t.Fatalf("-status saved state.json after the tray quit:\n%s", got)
+	}
+
+	// No tray: -status adds the usage it fetched.
+	addr := freeAddr(t)
+	s = statusRun(t, addr)
+	if st := parseState(t, saveStatus(t, s)); st.Accounts[0].Usage.Weekly != 40 {
+		t.Fatalf("-status without a tray did not save its usage: %+v", st.Accounts[0].Usage)
+	}
+
+	// A tray that starts meanwhile owns the file from then on.
+	tray = listenOn(t, addr)
+	defer tray.Close()
+	write(t, s.statePath(), traySaved)
+	if got := saveStatus(t, s); got != traySaved {
+		t.Fatalf("-status saved state.json over a tray that started meanwhile:\n%s", got)
+	}
+}
+
+// A tray can start, save a setting and quit while -status fetches usage, so
+// -status finds no tray either time it looks. It then adds only its usage to
+// state.json as the tray left it, and writes back nothing else it read.
+func TestStatusAddsOnlyItsUsage(t *testing.T) {
+	addr := freeAddr(t)
+	s := statusRun(t, addr) // no tray as -status starts
+	tray := listenOn(t, addr)
+	write(t, s.statePath(), traySaved)
+	tray.Close() // the tray quit before -status saves
+	st := parseState(t, saveStatus(t, s))
+	if !st.AutoSwitch || len(st.Accounts) != 2 {
+		t.Fatalf("-status wrote back the state it read at its start: %+v", st)
+	}
+	if u := st.Accounts[0].Usage; u == nil || u.Weekly != 40 {
+		t.Fatalf("-status did not add the usage it fetched: %+v", u)
+	}
+
+	// Usage saved after -status fetched its own stays.
+	newer := `{"accounts":[{"uuid":"a","usage":{"weekly":70,"checkedAt":"2026-12-01T10:09:00Z"}}],"threshold":96}`
+	write(t, s.statePath(), newer)
+	if st := parseState(t, saveStatus(t, s)); st.Accounts[0].Usage.Weekly != 70 {
+		t.Fatalf("-status replaced newer usage with its own: %+v", st.Accounts[0].Usage)
+	}
+
+	// A state.json that cannot be read is left alone.
+	write(t, s.statePath(), "{broken")
+	if got := saveStatus(t, s); got != "{broken" {
+		t.Fatalf("-status wrote over a state.json it could not read:\n%s", got)
+	}
+
+	// Without a state.json yet, nothing can be lost: -status saves what it has.
+	if err := os.Remove(s.statePath()); err != nil {
+		t.Fatal(err)
+	}
+	if st := parseState(t, saveStatus(t, s)); len(st.Accounts) != 1 || st.Accounts[0].Usage.Weekly != 40 {
+		t.Fatalf("-status did not start state.json: %+v", st)
+	}
+}
+
 func TestSetupLogKeepsFileBelowLimit(t *testing.T) {
 	preserveLogger(t)
 
@@ -274,6 +503,7 @@ func TestSetupLogKeepsFileBelowLimit(t *testing.T) {
 	}
 
 	setupTestLog(t, path)
+	startLogOver(path)
 	log.Print("entry appended below limit")
 
 	got, err := os.ReadFile(path)

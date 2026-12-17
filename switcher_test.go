@@ -201,6 +201,11 @@ func TestAutoTarget(t *testing.T) {
 		t.Fatal("switched again during the cooldown")
 	}
 	s.st.LastSwitch = time.Time{}
+	s.autoPause = now.Add(time.Minute)
+	if got, _ := s.autoTarget(true, idle, now); got != nil {
+		t.Fatal("tried again right after an auto switch failed")
+	}
+	s.autoPause = time.Time{}
 	full.Usage.Session = 50
 	if got, _ := s.autoTarget(true, idle, now); got != nil {
 		t.Fatalf("switched below the threshold to %s", got.UUID)

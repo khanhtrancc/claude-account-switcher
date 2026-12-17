@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -309,31 +308,7 @@ const runningWithin = 30 * time.Minute
 // background agent. The quit stops that agent too, and then nothing starts
 // the chat's next turn.
 func runningChats(projectsDir string, now time.Time) map[string]bool {
-	running := map[string]bool{}
-	paths, _ := filepath.Glob(filepath.Join(projectsDir, "*", "*.jsonl"))
-	for _, p := range paths {
-		info, err := os.Stat(p)
-		if err != nil || now.Sub(info.ModTime()) > runningWithin {
-			continue
-		}
-		if turnOpen(readTail(p, 256<<10)) {
-			running[strings.TrimSuffix(filepath.Base(p), ".jsonl")] = true
-		}
-	}
-	metas, _ := filepath.Glob(filepath.Join(projectsDir, "*", "*", "subagents", "agent-*.meta.json"))
-	for _, m := range metas {
-		chat := filepath.Base(filepath.Dir(filepath.Dir(m)))
-		if running[chat] {
-			continue
-		}
-		info, err := os.Stat(strings.TrimSuffix(m, ".meta.json") + ".jsonl")
-		if err != nil || now.Sub(info.ModTime()) > runningWithin {
-			continue
-		}
-		if agentUnfinished(m) {
-			running[chat] = true
-		}
-	}
+	running, _ := chatsAtWork(projectsDir, now)
 	return running
 }
 
@@ -352,19 +327,6 @@ func agentUnfinished(metaPath string) bool {
 		Finished bool   `json:"finished"`
 	}
 	return json.Unmarshal(data, &meta) == nil && meta.Shape == "background" && !meta.Finished
-}
-
-func readTail(path string, n int64) []byte {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil
-	}
-	defer f.Close()
-	if info, err := f.Stat(); err == nil && info.Size() > n {
-		_, _ = f.Seek(-n, io.SeekEnd)
-	}
-	data, _ := io.ReadAll(f)
-	return data
 }
 
 // turnOpen reads a transcript's last message: the turn is open while Claude
@@ -388,11 +350,7 @@ func turnOpen(tail []byte) bool {
 			if e.Message.StopReason == nil {
 				return true
 			}
-			switch *e.Message.StopReason {
-			case "end_turn", "stop_sequence", "max_tokens", "refusal":
-				return false
-			}
-			return true
+			return !endsTurn(*e.Message.StopReason)
 		case "user":
 			return !bytes.Contains(e.Message.Content, []byte("[Request interrupted by user"))
 		}
@@ -434,8 +392,8 @@ func lastChatWrite(root string) time.Time {
 	return last
 }
 
-// projectsDir is where the Claude Code CLI keeps its transcripts.
-func projectsDir() string {
+// claudeProjectsDir is where the Claude Code CLI keeps its transcripts.
+func claudeProjectsDir() string {
 	if dir := os.Getenv("CLAUDE_CONFIG_DIR"); dir != "" {
 		return filepath.Join(dir, "projects")
 	}

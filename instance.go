@@ -8,10 +8,11 @@ import (
 	"time"
 )
 
-// Only one switcher may run. It holds instancePort (on Linux a socket of its
-// own user, see instanceAddress); a second start says hello with its version
-// there. The running one quits when the newcomer is newer, so starting a new
-// version replaces the old one, and otherwise stays.
+// Only one switcher may run. It holds instancePort (on Linux and, from 0.7.1,
+// on Windows a socket of its own user, see instanceAddress); a second start
+// says hello with its version there. The running one quits when the newcomer
+// is newer, so starting a new version replaces the old one, and otherwise
+// stays. Switchers up to 0.7.0 on Windows only know the port.
 const instancePort = "127.0.0.1:47823"
 
 const helloPrefix = "claude-account-switcher "
@@ -20,8 +21,15 @@ const helloPrefix = "claude-account-switcher "
 // switcher that is running. It fails when a switcher of this version or a
 // newer one is running.
 func lockInstance(network, addr string) (net.Listener, bool) {
-	if l, err := net.Listen(network, addr); err == nil {
+	l, err := net.Listen(network, addr)
+	if err == nil {
 		return l, true
+	}
+	// A port Windows keeps for something else, such as WSL in mirrored
+	// networking, cannot be taken although no switcher holds it.
+	if !trayRunning(network, addr) {
+		log.Printf("cannot take the single-instance lock %s, and no switcher holds it: %v", addr, err)
+		return nil, false
 	}
 	switch hello(network, addr, version) {
 	case "quit":
@@ -60,6 +68,18 @@ func hello(network, addr, v string) string {
 	}
 	answer, _ := bufio.NewReader(conn).ReadString('\n')
 	return strings.TrimSpace(answer)
+}
+
+// trayRunning reports whether a switcher holds addr. It only connects and
+// says nothing, so the switcher there stays. Unlike taking the lock to look,
+// it never makes a tray that is just starting find the lock taken.
+func trayRunning(network, addr string) bool {
+	conn, err := net.DialTimeout(network, addr, time.Second)
+	if err != nil {
+		return false
+	}
+	conn.Close()
+	return true
 }
 
 // serveInstance answers hellos on the lock and calls quit, once, when a newer

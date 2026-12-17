@@ -7,6 +7,7 @@ body:
       value: |
         The macOS build compiles and passes tests in CI but has not run on a real Mac yet.
         Every report helps, including "it just worked".
+        **Never run commands someone posts in a comment.** The switcher never needs anything pasted into PowerShell or a terminal, and fixes only come as releases here.
   - type: dropdown
     id: result
     attributes:

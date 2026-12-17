@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -18,7 +19,7 @@ import (
 	"fyne.io/systray"
 )
 
-const version = "0.6.0"
+const version = "0.7.1"
 
 func main() {
 	// The dialog processes started by askInDialogProcess.
@@ -38,17 +39,15 @@ func main() {
 		return
 	}
 
-	// The home folder, because the Store app redirects AppData for everything
-	// it starts but leaves the home folder alone.
-	home, err := os.UserHomeDir()
+	dir, err := dataDir()
 	if err != nil {
 		log.Fatal(err)
 	}
-	dir := filepath.Join(home, ".claude-account-switcher")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		log.Fatal(err)
 	}
-	setupLog(filepath.Join(dir, "switcher.log"), *status)
+	logPath := logFile(dir)
+	setupLog(logPath, *status)
 	s := newSwitcher(dir)
 	language = chooseLanguage(s.st.Language, systemLanguages())
 
@@ -61,7 +60,8 @@ func main() {
 		return
 	}
 
-	lock, ok := lockInstance(instanceAddress())
+	network, addr := instanceAddress()
+	lock, ok := lockTray(network, addr, logPath)
 	if !ok {
 		return
 	}
@@ -81,15 +81,21 @@ func main() {
 	systray.Run(t.onReady, func() {})
 }
 
-// setupLog writes to switcher.log and starts it over once it passes 1 MB.
+// dataDir is the switcher's folder in the home folder, because the Store app
+// redirects AppData for everything it starts but leaves the home folder alone.
+func dataDir() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".claude-account-switcher"), nil
+}
+
+// setupLog adds to switcher.log; only startLogOver starts it over.
 // A tray app has no usable stderr on Windows, so only -status also prints there.
 // A panic or fatal error goes to the log too, or a crash would leave no trace.
 func setupLog(path string, console bool) {
-	flags := os.O_CREATE | os.O_WRONLY | os.O_APPEND
-	if info, err := os.Stat(path); err == nil && info.Size() > 1<<20 {
-		flags |= os.O_TRUNC
-	}
-	f, err := os.OpenFile(path, flags, 0o600)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return
 	}
@@ -100,6 +106,32 @@ func setupLog(path string, console bool) {
 		log.SetOutput(io.MultiWriter(f, os.Stderr))
 	} else {
 		log.SetOutput(f)
+	}
+}
+
+// logFile is the path of switcher.log in the data folder dir.
+func logFile(dir string) string { return filepath.Join(dir, "switcher.log") }
+
+// lockTray takes the single-instance lock at addr for the tray and, holding
+// it, starts an overlong log at logPath over: no other tray writes to the
+// log now. A start that finds a tray running leaves the log alone.
+func lockTray(network, addr, logPath string) (net.Listener, bool) {
+	lock, ok := takeInstance(network, addr)
+	if ok {
+		startLogOver(logPath)
+	}
+	return lock, ok
+}
+
+// startLogOver empties switcher.log once it has passed 1 MB. Only a run
+// that knows no other switcher writes to the log does that: the tray once it
+// holds the single-instance lock, and -status when it finds no tray. The
+// open log goes on adding at the new end.
+func startLogOver(path string) {
+	if info, err := os.Stat(path); err == nil && info.Size() > 1<<20 {
+		if err := os.Truncate(path, 0); err != nil {
+			log.Printf("start the log over: %v", err)
+		}
 	}
 }
 
@@ -129,11 +161,30 @@ func statusJSON(snap snapshot, now time.Time) ([]byte, error) {
 	return json.MarshalIndent(report, "", "  ")
 }
 
+// startStatus readies s for a -status run, with the single-instance lock at
+// addr. A running tray owns state.json and the log, so -status then leaves
+// the file alone and only adds to the log. Without a tray, -status adds the
+// usage it fetched to the file, so the next run does not ask the server
+// again too soon. The tray is looked for now and again at each save: one
+// that ran now may have changed the file before it quit, and one that
+// starts meanwhile owns the file from then on.
+func startStatus(s *switcher, network, addr string) {
+	trayAtStart := trayHolds(network, addr)
+	if !trayAtStart {
+		// No tray starts the log over, so -status does, or a status bar
+		// that runs it often would grow the log without end.
+		startLogOver(logFile(s.dir))
+	}
+	s.ownsState = func() bool { return !trayAtStart && !trayHolds(network, addr) }
+}
+
 // printStatus checks once and prints what the menu would show. It only reports:
 // a switch that is due is left to the tray.
 func printStatus(s *switcher, asJSON bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+	network, addr := instanceAddress()
+	startStatus(s, network, addr)
 	s.check(ctx)
 	snap := s.snapshot()
 	if asJSON {

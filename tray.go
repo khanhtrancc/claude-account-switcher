@@ -25,6 +25,7 @@ type tray struct {
 	spend      *systray.MenuItem
 	model      *systray.MenuItem
 	cli        *systray.MenuItem
+	notify     *systray.MenuItem
 	thresholds []*systray.MenuItem
 	custom     *systray.MenuItem
 	add        *systray.MenuItem
@@ -87,6 +88,9 @@ func (t *tray) onReady() {
 			t.taskbar = append(t.taskbar, show.AddSubMenuItemCheckbox(label, "", false))
 		}
 	}
+	t.notify = systray.AddMenuItemCheckbox(tr("Notifications", "通知"),
+		tr("Say when an account is nearly full or has room again, and when Auto-switch moved Claude",
+			"账号额度快用完或恢复时，以及自动切换后发出通知"), false)
 	t.autostart = systray.AddMenuItemCheckbox(tr("Start at login", "开机时启动"), "", autostartEnabled())
 	folder := systray.AddMenuItem(tr("Open data folder", "打开数据文件夹"), "")
 	quit := systray.AddMenuItem(tr("Quit", "退出"), "")
@@ -132,6 +136,8 @@ func (t *tray) onReady() {
 				t.s.setModelLimit(!t.model.Checked())
 			case <-t.cli.ClickedCh:
 				t.s.setCLIFollow(!t.cli.Checked())
+			case <-t.notify.ClickedCh:
+				t.s.setNotifications(!t.notify.Checked())
 			case <-t.add.ClickedCh:
 				go t.s.run(tr("Add account", "添加账号"), t.s.addAccount)
 			case <-t.importNow.ClickedCh:
@@ -165,6 +171,9 @@ func (t *tray) onReady() {
 			t.render()
 		}
 	}()
+	t.s.mu.Lock()
+	t.s.notify = func(n notice) { go showNotice(n) }
+	t.s.mu.Unlock()
 	t.s.onChange()
 	go t.loop()
 	go t.updateLoop()
@@ -224,8 +233,6 @@ func (t *tray) render() {
 		t.status.Show()
 	}
 
-	activePct := -1.0
-	tip := appName()
 	for i, item := range t.accounts {
 		if i >= len(snap.Accounts) {
 			item.Hide()
@@ -241,13 +248,8 @@ func (t *tray) render() {
 			item.Enable()
 		}
 		item.Show()
-		if a.UUID == snap.Active {
-			tip = a.label() + "\n" + detail
-			if a.Usage != nil {
-				activePct = a.Usage.current(now).Session
-			}
-		}
 	}
+	tip, activePct := trayTip(snap, now)
 	systray.SetTooltip(tip)
 	t.setIcon(activePct, snap.Threshold)
 
@@ -259,6 +261,7 @@ func (t *tray) render() {
 		setChecked(item, taskbarModes[i] == snap.Taskbar)
 	}
 	showTaskbar(barItems(snap, snap.Taskbar, now))
+	setChecked(t.notify, snap.Notify)
 	for i, item := range t.thresholds {
 		setChecked(item, thresholds[i] == snap.Threshold)
 	}
@@ -271,6 +274,28 @@ func (t *tray) render() {
 			item.Enable()
 		}
 	}
+}
+
+// trayTip returns the tray's tooltip and how full its ring is: the active
+// account's 5-hour usage, or its weekly usage when the server reports no
+// 5-hour limit for it, and -1 while its usage is unknown. As in the menu,
+// only the accounts that have a menu item count.
+func trayTip(snap snapshot, now time.Time) (string, float64) {
+	for _, a := range snap.Accounts[:min(len(snap.Accounts), maxAccounts)] {
+		if a.UUID != snap.Active {
+			continue
+		}
+		tip := a.label() + "\n" + usageText(a, snap.Threshold, now)
+		if a.Usage == nil {
+			return tip, -1
+		}
+		u := a.Usage.current(now)
+		if u.NoSession {
+			return tip, u.Weekly
+		}
+		return tip, u.Session
+	}
+	return appName(), -1
 }
 
 // askThreshold asks for a threshold of one's own.
@@ -306,8 +331,11 @@ func appName() string { return tr("Claude Account Switcher", "Claude 账号切�
 var menuTab = map[bool]string{true: "\t", false: "    "}[runtime.GOOS == "windows"]
 
 func usageText(a Account, threshold float64, now time.Time) string {
-	if a.Problem == signedOut {
+	switch a.Problem {
+	case signedOut:
 		return tr(signedOut, "登录已失效，请重新添加")
+	case staleSignIn:
+		return tr(staleSignIn, "一段时间未使用，切换到该账号即可更新")
 	}
 	if a.Problem != "" {
 		return a.Problem
@@ -316,10 +344,15 @@ func usageText(a Account, threshold float64, now time.Time) string {
 		return tr("usage unknown", "用量未知")
 	}
 	u := a.Usage.current(now)
-	parts := []string{fmt.Sprintf(tr("5h %.0f%%", "5小时 %.0f%%"), u.Session), fmt.Sprintf(tr("week %.0f%%", "本周 %.0f%%"), u.Weekly)}
-	parts[0] += resetPart(u.Session, u.SessionReset, threshold, now)
-	// The weekly reset is always shown: it decides how much of the week is left to use.
-	parts[1] += resetPart(u.Weekly, u.WeeklyReset, threshold, now)
+	// A limit the server does not report for the account is left out.
+	var parts []string
+	if !u.NoSession {
+		parts = append(parts, fmt.Sprintf(tr("5h %.0f%%", "5小时 %.0f%%"), u.Session)+resetPart(u.Session, u.SessionReset, threshold, now))
+	}
+	if !u.NoWeekly {
+		// The weekly reset is always shown: it decides how much of the week is left to use.
+		parts = append(parts, fmt.Sprintf(tr("week %.0f%%", "本周 %.0f%%"), u.Weekly)+resetPart(u.Weekly, u.WeeklyReset, threshold, now))
+	}
 	if u.ModelName != "" {
 		// It resets with the week, so the time is only said once it blocks.
 		part := fmt.Sprintf("%s %.0f%%", u.ModelName, u.Model)
@@ -327,6 +360,9 @@ func usageText(a Account, threshold float64, now time.Time) string {
 			part += resetPart(u.Model, u.ModelReset, threshold, now)
 		}
 		parts = append(parts, part)
+	}
+	if len(parts) == 0 {
+		return tr("no limits reported", "未报告任何额度")
 	}
 	return strings.Join(parts, " · ")
 }

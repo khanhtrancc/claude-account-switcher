@@ -1,0 +1,38 @@
+name: guard
+
+# Takes down issues and comments that try to get readers to run a command
+# that downloads and runs code, like the comment posted on #104 seconds after
+# it was opened. The rules are in .github/guard/scan.js.
+#
+# This job holds a token that can write, and the text it reads comes from
+# anyone. So the text is never put into a run step or an expression: the
+# script reads it from the event file and only matches it. These events always
+# run the workflow and the checkout of the default branch, never code from a
+# pull request.
+on:
+  issues:
+    types: [opened, edited]
+  issue_comment:
+    types: [created, edited]
+  discussion:
+    types: [created, edited]
+  discussion_comment:
+    types: [created, edited]
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+  discussions: write
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github/guard
+          persist-credentials: false
+      - run: node .github/guard/guard.js
+        env:
+          GITHUB_TOKEN: ${{ github.token }}

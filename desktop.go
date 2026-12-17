@@ -8,6 +8,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 )
 
 // desktop describes the data folder of the Claude desktop app.
@@ -35,6 +37,91 @@ func (d desktop) cookieFiles() []string {
 // authKeys are the config.json entries that belong to the signed-in account.
 // Everything else in config.json is app state shared by all accounts.
 var authKeys = []string{"oauth:tokenCache", "oauth:tokenCacheV2", "lastKnownAccountUuid"}
+
+// checkSignInKeys calls a switch off when config.json holds a token cache
+// the switcher does not know, as a Claude update might add, for example a
+// next version of oauth:tokenCacheV2. Swapping only the known ones would
+// leave Claude half on one account and half on the other. The last save
+// Claude may have left in config.json.journal counts too: Claude puts it
+// into config.json on its next start. Claude keeps other state under
+// "oauth:" too, such as tokens it still has to revoke and a note tied to the
+// cookie sign-in; it is not a sign-in and stays where it is.
+func checkSignInKeys(d desktop) error {
+	var unknown []string
+	add := func(keys []string) {
+		for _, k := range keys {
+			if strings.HasPrefix(k, "oauth:tokenCache") && !slices.Contains(authKeys, k) && !slices.Contains(unknown, k) {
+				unknown = append(unknown, k)
+			}
+		}
+	}
+	cfg, err := readObject(d.configPath())
+	switch {
+	case err == nil:
+		add(cfg.keys)
+	case !errors.Is(err, os.ErrNotExist):
+		return err
+	}
+	keys, err := journalKeys(d)
+	if err != nil {
+		return err
+	}
+	add(keys)
+	if len(unknown) > 0 {
+		return unknownSignIn{unknown}
+	}
+	return nil
+}
+
+// signInKeysBeforeQuit is checkSignInKeys while Claude still runs. It only
+// stops at an entry it found: a config.json that does not read right now,
+// for example while Claude writes it, is left to the check once Claude has
+// quit.
+func signInKeysBeforeQuit(d desktop) error {
+	var u unknownSignIn
+	if err := checkSignInKeys(d); errors.As(err, &u) {
+		return err
+	}
+	return nil
+}
+
+// unknownSignIn names the token caches the switcher does not know. It is
+// translated when it is shown, since the language is picked after start.
+type unknownSignIn struct{ keys []string }
+
+func (e unknownSignIn) Error() string {
+	return fmt.Sprintf(tr("Claude keeps its sign-in in a way this switcher does not know (%s), so the switch was called off and nothing was changed. Update the switcher",
+		"Claude 保存登录信息的方式（%s）是此切换器不认识的，因此切换已取消，没有做任何更改。请更新切换器"), strings.Join(e.keys, ", "))
+}
+
+// journalKeys lists the entries of the settings Claude saved last in
+// config.json.journal, a header line followed by the data. There are none
+// when there is no journal, or its data does not read as JSON, as in a
+// journal Claude was still writing. A journal that is there but cannot be
+// read, for example while another program holds it open on Windows, is an
+// error: it could hold an entry the switcher does not know.
+func journalKeys(d desktop) ([]string, error) {
+	j, err := os.ReadFile(d.configPath() + ".journal")
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	_, data, ok := bytes.Cut(j, []byte("\n"))
+	if !ok {
+		return nil, nil
+	}
+	var saved map[string]json.RawMessage
+	if json.Unmarshal(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")), &saved) != nil {
+		return nil, nil
+	}
+	keys := make([]string, 0, len(saved))
+	for k := range saved {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	return keys, nil
+}
 
 // activeAccount returns the account the app is signed in with, or "" when signed out.
 func (d desktop) activeAccount() (string, error) {
@@ -81,6 +168,8 @@ func readObject(path string) (*object, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Claude skips a leading byte order mark, as in a journal it applied.
+	data = bytes.TrimPrefix(data, utf8BOM)
 	dec := json.NewDecoder(bytes.NewReader(data))
 	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
 		return nil, fmt.Errorf("%s: not a JSON object", path)

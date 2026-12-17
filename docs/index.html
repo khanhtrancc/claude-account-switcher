@@ -23,7 +23,7 @@
     {
       "@type": "SoftwareApplication",
       "name": "Claude Account Switcher",
-      "description": "Tray tool for the Claude desktop app. It shows the live 5-hour and weekly usage of every account, with a tray ring that fills with the 5-hour usage, also with a single account. With several accounts it switches between them in one click, keeps every sign-in and carries Claude Code chats and projects across. Unofficial, not affiliated with Anthropic.",
+      "description": "Tray tool for the Claude desktop app. It shows the live 5-hour and weekly usage of every account, with a tray ring that fills with the 5-hour usage, or the weekly usage for an account without a 5-hour limit, also with a single account. With several accounts it switches between them in one click, keeps every sign-in and carries Claude Code chats and projects across. Unofficial, not affiliated with Anthropic.",
       "applicationCategory": "UtilitiesApplication",
       "operatingSystem": "Windows 10, Windows 11, macOS, Linux",
       "url": "https://snlperstripes.github.io/claude-account-switcher/",
@@ -48,7 +48,7 @@
         { "@type": "Question", "name": "Is it useful with only one Claude account?",
           "acceptedAnswer": { "@type": "Answer", "text": "Yes, as a usage monitor. Start it while you are signed in to the Claude desktop app and it picks the account up by itself. The tray ring and the menu then show that account's 5-hour and weekly usage. The auto-switch toggles only act once a second account is added." } },
         { "@type": "Question", "name": "How do I see my Claude usage in the Windows system tray?",
-          "acceptedAnswer": { "@type": "Answer", "text": "Start Claude Account Switcher. Its tray icon is a ring that fills with your 5-hour usage and turns orange from 75%, red at the auto-switch threshold (96% by default). Hover it for the numbers, open the menu for the 5-hour and weekly limits with reset times." } },
+          "acceptedAnswer": { "@type": "Answer", "text": "Start Claude Account Switcher. Its tray icon is a ring that fills with your 5-hour usage, or your weekly usage when your account has no 5-hour limit, and turns orange from 75%, red at the auto-switch threshold (96% by default). Hover it for the numbers, open the menu for the 5-hour and weekly limits with reset times." } },
         { "@type": "Question", "name": "How do I track the Claude 5-hour limit and weekly limit?",
           "acceptedAnswer": { "@type": "Answer", "text": "The menu line of each account shows both with their reset times, for example 5h 42%, resets 19:00 · week 18%, resets Mon 09:00. The signed-in account is checked every two minutes, every minute from 85%." } },
         { "@type": "Question", "name": "Does it work with the Microsoft Store version of Claude?",
@@ -128,7 +128,7 @@
   <div>
     <div class="brand"><img src="mark.svg" alt="">Claude Account Switcher</div>
     <h1>See your Claude usage. Switch accounts in one click.</h1>
-    <p class="lead">A ring in your tray fills with your 5-hour usage, and the menu shows your 5-hour and weekly limits with reset times. With more than one account, hit your limit on one and keep working on the next: no email code, and your Claude Code chats come along.</p>
+    <p class="lead">A ring in your tray fills with your 5-hour usage, or your weekly usage when there is no 5-hour limit, and the menu shows your 5-hour and weekly limits with reset times. With more than one account, hit your limit on one and keep working on the next: no email code, and your Claude Code chats come along.</p>
     <div class="buttons">
       <a class="btn primary" href="https://github.com/SnlperStripes/claude-account-switcher/releases/latest/download/claude-account-switcher-windows-amd64.exe">Download for Windows</a>
       <a class="btn" href="https://github.com/SnlperStripes/claude-account-switcher/releases/latest/download/claude-account-switcher-macos">Download for macOS</a>
@@ -163,7 +163,7 @@
     <div class="card"><h3>Keeps every sign-in</h3><p>Each account's sign-in is saved and put back when you switch to it. You type an email code once per account.</p></div>
     <div class="card"><h3>Switches in one click</h3><p>Pick an account in the tray menu. Claude restarts signed in to it in about ten seconds.</p></div>
     <div class="card"><h3>Brings your chats along</h3><p>Claude Code chats and projects of your other accounts are copied into the one you switch to, and chats that were mid-reply pick up where they stopped. Deleted chats stay deleted.</p></div>
-    <div class="card"><h3>Shows your usage at a glance</h3><p>A tray ring fills with the 5-hour usage and turns orange, then red, near the limit. The menu shows live 5-hour and weekly usage with reset times, for one account or all of them.</p></div>
+    <div class="card"><h3>Shows your usage at a glance</h3><p>A tray ring fills with the 5-hour usage, or the weekly usage without a 5-hour limit, and turns orange, then red, near the limit. The menu shows live 5-hour and weekly usage with reset times, for one account or all of them.</p></div>
     <div class="card"><h3>Can switch on its own</h3><p>Off by default. Turn it on and it moves to the account with the most room left before you hit the limit.</p></div>
     <div class="card"><h3>Stays on your machine</h3><p>Tokens stay encrypted as Claude stored them and go nowhere but <code>api.anthropic.com</code>.</p></div>
   </div>
@@ -203,7 +203,7 @@
   </details>
   <details>
     <summary>How do I see my Claude usage in the Windows system tray?</summary>
-    <p>Start the switcher. Its tray icon is a ring that fills with your 5-hour usage and turns orange from 75%, red at the threshold under <b>Auto-switch at</b> (96% by default). Hover it for the numbers, open the menu for the 5-hour and weekly limits with reset times. Windows may put a new tray icon into the overflow area, so pin it to the taskbar in the taskbar settings to keep it in sight.</p>
+    <p>Start the switcher. Its tray icon is a ring that fills with your 5-hour usage, or your weekly usage when your account has no 5-hour limit, and turns orange from 75%, red at the threshold under <b>Auto-switch at</b> (96% by default). Hover it for the numbers, open the menu for the 5-hour and weekly limits with reset times. Windows may put a new tray icon into the overflow area, so pin it to the taskbar in the taskbar settings to keep it in sight.</p>
   </details>
   <details>
     <summary>Can I see my Claude usage in the macOS menu bar?</summary>

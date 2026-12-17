@@ -7,6 +7,7 @@ body:
       value: |
         Thanks for taking the time. Please **do not paste tokens, cookies or `config.json`** here.
         The log below never contains tokens, but look over it before you post.
+        **Never run commands someone posts in a comment.** The switcher never needs anything pasted into PowerShell or a terminal, and fixes only come as releases here.
   - type: textarea
     id: what
     attributes:

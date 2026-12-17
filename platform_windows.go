@@ -395,9 +395,7 @@ func systemLanguages() []string {
 
 func desktopRestartLaunch() (string, []string) { return "", nil }
 
-// instanceAddress is where the single-instance lock listens.
-func instanceAddress() (string, string) { return "tcp", instancePort }
-
 // sameUser reports whether the peer on the lock may make this switcher
-// quit. A loopback port carries no user, so every caller may.
+// quit. The socket lies in the user's own folder, and a loopback port carries
+// no user, so every caller may.
 func sameUser(net.Conn) bool { return true }
